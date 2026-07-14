@@ -1,0 +1,19 @@
+[package]
+name = "civica-dao"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "On-chain DAO governance contract for the Civica platform"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { version = "20.5.0", features = ["alloc"] }
+
+[dev-dependencies]
+soroban-sdk = { version = "20.5.0", features = ["testutils", "alloc"] }
+tokio = { version = "1", features = ["rt"] }
+
+[features]
+testutils = ["soroban-sdk/testutils"]

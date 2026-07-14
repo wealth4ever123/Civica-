@@ -1,0 +1,202 @@
+name: Civica DAO CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy to testnet after CI passes?"
+        required: false
+        default: "false"
+        type: choice
+        options: ["true", "false"]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # ────────────────────────────────────────────────────────────
+  # Job 1: Rust lint + test
+  # ────────────────────────────────────────────────────────────
+  contract:
+    name: Contract — Lint & Test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry + build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy lint (strict)
+        run: >
+          cargo clippy
+          --package civica-dao
+          --all-features
+          --
+          -D warnings
+          -D clippy::pedantic
+          -A clippy::module_name_repetitions
+          -A clippy::must_use_candidate
+
+      - name: Run unit + integration tests
+        run: >
+          cargo test
+          --package civica-dao
+          --features testutils
+          -- --nocapture
+
+      - name: Build release WASM
+        run: >
+          cargo build
+          --release
+          --target wasm32-unknown-unknown
+          --package civica-dao
+
+      - name: Report WASM size
+        run: |
+          WASM=target/wasm32-unknown-unknown/release/civica_dao.wasm
+          echo "WASM size: $(du -sh $WASM | cut -f1)"
+          ls -lh $WASM
+
+      - name: Upload WASM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: civica-dao-wasm
+          path: target/wasm32-unknown-unknown/release/civica_dao.wasm
+          retention-days: 7
+
+  # ────────────────────────────────────────────────────────────
+  # Job 2: Next.js lint + type-check + build
+  # ────────────────────────────────────────────────────────────
+  frontend:
+    name: Frontend — Lint & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run type-check
+        env:
+          # Provide stub env vars so Next.js doesn't fail on missing NEXT_PUBLIC_*
+          NEXT_PUBLIC_CONTRACT_ID: CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+          NEXT_PUBLIC_NETWORK: testnet
+
+      - name: Lint
+        run: npm run lint
+        env:
+          NEXT_PUBLIC_CONTRACT_ID: CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+          NEXT_PUBLIC_NETWORK: testnet
+
+      - name: Build
+        run: npm run build
+        env:
+          NEXT_PUBLIC_CONTRACT_ID: CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+          NEXT_PUBLIC_NETWORK: testnet
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: civica-frontend-build
+          path: frontend/.next
+          retention-days: 3
+
+  # ────────────────────────────────────────────────────────────
+  # Job 3: Deploy to testnet (manual trigger only)
+  # ────────────────────────────────────────────────────────────
+  deploy-testnet:
+    name: Deploy — Stellar Testnet
+    runs-on: ubuntu-latest
+    needs: [contract, frontend]
+    if: >
+      github.event_name == 'workflow_dispatch' &&
+      github.event.inputs.deploy == 'true' &&
+      github.ref == 'refs/heads/main'
+    environment: testnet
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust + wasm target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install soroban-cli
+        run: |
+          cargo install --locked soroban-cli --version 20.3.1
+          soroban --version
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-deploy-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build WASM
+        run: >
+          cargo build
+          --release
+          --target wasm32-unknown-unknown
+          --package civica-dao
+
+      - name: Deploy to testnet
+        env:
+          ADMIN_SECRET: ${{ secrets.TESTNET_ADMIN_SECRET }}
+          NETWORK: testnet
+          INITIAL_SUPPLY: ${{ vars.INITIAL_SUPPLY || '1000000' }}
+          QUORUM: ${{ vars.QUORUM || '1000' }}
+          VOTING_PERIOD: ${{ vars.VOTING_PERIOD || '86400' }}
+          TIMELOCK_DELAY: ${{ vars.TIMELOCK_DELAY || '3600' }}
+        run: |
+          chmod +x scripts/deploy_testnet.sh
+          ./scripts/deploy_testnet.sh
+
+      - name: Upload deployment artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-env
+          path: scripts/deployment.env
+          retention-days: 30

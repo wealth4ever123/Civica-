@@ -1,0 +1,25 @@
+# Rust / Cargo
+target/
+**/*.rs.bk
+Cargo.lock  # keep for applications, but not needed for libraries
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.env.local
+frontend/.env.production
+
+# Secrets
+.env
+scripts/deployment.env
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
